@@ -1,6 +1,6 @@
 # Architecture Map
 
-> Aggiornato automaticamente il 30/10/2026, 23:06:34.
+> Aggiornato automaticamente il 30/12/2026, 12:52:35.
 
 ## Struttura
 

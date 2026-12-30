@@ -63,6 +63,7 @@ interface BrowserOcrWorker {
     data: {
       text: string;
       blocks?: any[] | null;
+      confidence?: number;
     };
   }>;
   terminate(): Promise<unknown>;
@@ -264,19 +265,36 @@ type ResizeCorner = 'nw' | 'ne' | 'sw' | 'se';
       >
         <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <h4 id="pdf-extracted-text-title" class="font-semibold">Testo estratto dal documento</h4>
-          <button
-            type="button"
-            class="button-secondary text-sm"
-            [disabled]="busy()"
-            (click)="runOcr()"
-          >
-            {{ ocrAttempted() ? 'Riprova OCR su tutte le pagine' : 'Estrai testo con OCR (facoltativo)' }}
-          </button>
+          @if (ocrRunning()) {
+            <button type="button" class="button-secondary text-sm" (click)="cancelOcr()">
+              Interrompi OCR
+            </button>
+          } @else {
+            <button
+              type="button"
+              class="button-secondary text-sm"
+              [disabled]="busy()"
+              (click)="runOcr()"
+            >
+              {{ ocrAttempted() ? 'Riprova OCR su tutte le pagine' : 'Estrai testo con OCR (facoltativo)' }}
+            </button>
+          }
         </div>
         @if (busy()) {
           <p class="mt-2 text-sm text-slate-500 dark:text-slate-400" role="status">
             {{ ocrProgress() || 'Elaborazione in corso…' }}
           </p>
+          @if (ocrRunning()) {
+            <p class="mt-1 text-xs text-slate-500 dark:text-slate-400">Tempo OCR: {{ formatOcrDuration(ocrElapsedSeconds()) }}</p>
+            <div class="mt-2">
+              <p class="text-xs font-medium text-slate-600 dark:text-slate-300">Anteprima del testo estratto finora</p>
+              <pre
+                class="mt-1 max-h-36 overflow-auto whitespace-pre-wrap rounded-lg bg-slate-50 p-2 text-xs leading-5 text-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                aria-live="polite"
+                aria-label="Anteprima del testo OCR progressivo"
+              >{{ ocrPreviewText() || 'Il testo comparirà al completamento della prima pagina…' }}</pre>
+            </div>
+          }
         }
         @if (!busy()) {
           @if (textEdited()) {
@@ -346,10 +364,16 @@ export class PdfRedactionComponent implements OnChanges {
   readonly ocrAttempted = signal(false);
   readonly ocrError = signal('');
   readonly ocrProgress = signal('');
+  readonly ocrRunning = signal(false);
+  readonly ocrPreviewText = signal('');
+  readonly ocrElapsedSeconds = signal(0);
   private pdf: any;
   private pages: HTMLCanvasElement[] = [];
   private boxes: Redaction[][] = [];
   private ocrPages: (OcrPageData | null)[] = [];
+  private currentOcrPage = '';
+  private activeOcrWorker: BrowserOcrWorker | null = null;
+  private ocrCancelled = false;
   private nativePages: NativeLineItem[][] = [];
   private lastAppliedFile?: File;
   private lastAppliedText = '';
@@ -621,7 +645,16 @@ export class PdfRedactionComponent implements OnChanges {
     const file = this.file;
     const savedText = this.extractedText();
     const textWasEdited = this.textEdited();
+    const totalPages = this.pdf.numPages;
+    const startedAt = Date.now();
+    let completedPages = 0;
+    let timer: ReturnType<typeof setInterval> | null = null;
     this.busy.set(true);
+    this.ocrRunning.set(true);
+    this.ocrCancelled = false;
+    this.ocrPages = Array.from({ length: totalPages }, () => null);
+    this.ocrPreviewText.set('');
+    this.ocrElapsedSeconds.set(0);
     this.processingChange.emit({ file, processing: true });
     this.notice.set('');
     this.ocrUsed.set(false);
@@ -629,19 +662,40 @@ export class PdfRedactionComponent implements OnChanges {
     this.ocrError.set('');
     let worker: BrowserOcrWorker | null = null;
     try {
+      timer = setInterval(() => {
+        this.ocrElapsedSeconds.set(Math.floor((Date.now() - startedAt) / 1000));
+      }, 1000);
       this.ocrProgress.set('Avvio del motore OCR…');
       worker = await this.createOcrWorker();
-      for (let n = 1; n <= this.pdf.numPages; n++) {
-        this.ocrProgress.set(`Riconoscimento OCR della pagina ${n} di ${this.pdf.numPages}…`);
+      this.activeOcrWorker = worker;
+      for (let n = 1; n <= totalPages; n++) {
+        if (this.ocrCancelled) break;
+        this.currentOcrPage = `Pagina ${n} di ${totalPages}`;
+        this.ocrProgress.set(`${this.currentOcrPage} · riconoscimento OCR…`);
         const page = await this.pdf.getPage(n);
         const ocrResult = await this.recognizePage(page, worker, n - 1);
         if (ocrResult) {
           this.ocrPages[n - 1] = ocrResult;
           this.ocrUsed.set(true);
         }
+        completedPages = n;
+        this.ocrPreviewText.set(this.buildExtractedText(n));
       }
       const recomputed = this.buildExtractedText();
-      if (recomputed && this.file === file) {
+      if (this.ocrCancelled) {
+        if (this.file === file) {
+          if (preserveExistingText && savedText.trim()) {
+            this.setTextForSaving(savedText);
+            this.textEdited.set(textWasEdited);
+          } else {
+            this.textEdited.set(false);
+            this.setTextForSaving(recomputed);
+          }
+        }
+        this.notice.set(
+          `OCR interrotto dopo ${completedPages} di ${totalPages} pagine. Tempo impiegato: ${this.formatOcrDuration(Math.floor((Date.now() - startedAt) / 1000))}.`,
+        );
+      } else if (recomputed && this.file === file) {
         if (preserveExistingText && savedText.trim()) {
           this.setTextForSaving(savedText);
           this.textEdited.set(textWasEdited);
@@ -649,19 +703,57 @@ export class PdfRedactionComponent implements OnChanges {
           this.textEdited.set(false);
           this.setTextForSaving(recomputed);
         }
-        this.notice.set('OCR completato: il testo estratto esclude le parti oscurate.');
+        this.notice.set(
+          `OCR completato: il testo estratto esclude le parti oscurate. Tempo impiegato: ${this.formatOcrDuration(Math.floor((Date.now() - startedAt) / 1000))}.`,
+        );
       } else if (!recomputed) {
-        this.notice.set('L’OCR non ha riconosciuto testo nelle pagine.');
+        this.notice.set(
+          `L’OCR non ha riconosciuto testo nelle pagine. Tempo impiegato: ${this.formatOcrDuration(Math.floor((Date.now() - startedAt) / 1000))}.`,
+        );
       }
     } catch (err) {
-      console.warn('[PdfRedaction] runOcr failed', err);
-      this.ocrError.set('Il motore OCR non è riuscito a elaborare il documento. Puoi riprovare.');
+      if (this.ocrCancelled) {
+        const partialText = this.buildExtractedText(completedPages);
+        if (this.file === file) {
+          if (preserveExistingText && savedText.trim()) {
+            this.setTextForSaving(savedText);
+            this.textEdited.set(textWasEdited);
+          } else {
+            this.textEdited.set(false);
+            this.setTextForSaving(partialText);
+          }
+        }
+        this.notice.set(
+          `OCR interrotto dopo ${completedPages} di ${totalPages} pagine. Tempo impiegato: ${this.formatOcrDuration(Math.floor((Date.now() - startedAt) / 1000))}.`,
+        );
+      } else {
+        console.warn('[PdfRedaction] runOcr failed', err);
+        this.ocrError.set('Il motore OCR non è riuscito a elaborare il documento. Puoi riprovare.');
+      }
     } finally {
       await worker?.terminate().catch(() => undefined);
+      this.activeOcrWorker = null;
+      if (timer !== null) clearInterval(timer);
+      this.ocrElapsedSeconds.set(Math.floor((Date.now() - startedAt) / 1000));
+      this.currentOcrPage = '';
       this.ocrProgress.set('');
+      this.ocrRunning.set(false);
       this.busy.set(false);
       this.processingChange.emit({ file, processing: false });
     }
+  }
+  cancelOcr(): void {
+    if (!this.ocrRunning()) return;
+    this.ocrCancelled = true;
+    this.ocrProgress.set(
+      this.currentOcrPage ? `Interruzione in corso · ${this.currentOcrPage}…` : 'Interruzione in corso…',
+    );
+    void this.activeOcrWorker?.terminate().catch(() => undefined);
+  }
+  formatOcrDuration(totalSeconds: number): string {
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    return minutes ? `${minutes} min ${seconds} s` : `${seconds} s`;
   }
   private extractNativeLines(textContent: any, viewport: any): NativeLineItem[] {
     const lines: NativeLineItem[] = [];
@@ -750,9 +842,9 @@ export class PdfRedactionComponent implements OnChanges {
     const boxes = this.boxes[pageIndex] ?? [];
     return boxes.some((box) => this.boxIntersects(wordBox, box));
   }
-  private buildExtractedText(): string {
+  private buildExtractedText(throughPage = this.pageCount()): string {
     const textPages: string[] = [];
-    for (let p = 0; p < this.pageCount(); p++) {
+    for (let p = 0; p < Math.min(throughPage, this.pageCount()); p++) {
       const ocrData = this.ocrPages[p];
       const pageCanvas = this.pages[p];
       const pageNum = p + 1;
@@ -846,7 +938,8 @@ export class PdfRedactionComponent implements OnChanges {
         'initializing api': 'Preparazione del riconoscimento',
         'recognizing text': 'Lettura del testo della scansione',
       };
-      this.ocrProgress.set(`${labels[status] ?? 'Elaborazione OCR'}… ${percent}%`);
+      const pagePrefix = this.currentOcrPage ? `${this.currentOcrPage} · ` : '';
+      this.ocrProgress.set(`${pagePrefix}${labels[status] ?? 'Elaborazione OCR'}… ${percent}%`);
     };
 
     if (useLocal) {
@@ -877,43 +970,52 @@ export class PdfRedactionComponent implements OnChanges {
   ): Promise<OcrPageData | null> {
     const baseViewport = page.getViewport({ scale: 1.0 });
     const longest = Math.max(baseViewport.width, baseViewport.height);
-    const targetLongest = 2400;
-    let scale = targetLongest / (longest || 1);
-    scale = Math.min(Math.max(scale, 0.5), 3.2);
-    if (longest * scale > 2600) {
-      scale = 2600 / longest;
-    }
-    const viewport = page.getViewport({ scale });
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.ceil(viewport.width);
-    canvas.height = Math.ceil(viewport.height);
-    const ctx = canvas.getContext('2d')!;
-    await page.render({ canvas, canvasContext: ctx, viewport }).promise;
+    const renderCanvas = async (targetLongest: number): Promise<HTMLCanvasElement> => {
+      let scale = targetLongest / (longest || 1);
+      scale = Math.min(Math.max(scale, 0.5), 3.2);
+      if (longest * scale > 2600) scale = 2600 / longest;
+      const viewport = page.getViewport({ scale });
+      const result = document.createElement('canvas');
+      result.width = Math.ceil(viewport.width);
+      result.height = Math.ceil(viewport.height);
+      const context = result.getContext('2d')!;
+      await page.render({ canvas: result, canvasContext: context, viewport }).promise;
 
-    // Mask existing redaction boxes in solid black on the OCR canvas
-    const pageBoxes = this.boxes[pageIndex] ?? [];
-    if (pageBoxes.length > 0 && this.pages[pageIndex]) {
+      // Keep user redactions masked at every OCR resolution.
+      const pageBoxes = this.boxes[pageIndex] ?? [];
       const previewCanvas = this.pages[pageIndex];
-      const scaleX = canvas.width / previewCanvas.width;
-      const scaleY = canvas.height / previewCanvas.height;
-      ctx.fillStyle = '#000';
-      for (const box of pageBoxes) {
-        ctx.fillRect(
-          Math.round(box.x * scaleX),
-          Math.round(box.y * scaleY),
-          Math.round(box.width * scaleX),
-          Math.round(box.height * scaleY),
-        );
+      if (pageBoxes.length && previewCanvas) {
+        const scaleX = result.width / previewCanvas.width;
+        const scaleY = result.height / previewCanvas.height;
+        context.fillStyle = '#000';
+        for (const box of pageBoxes) {
+          context.fillRect(
+            Math.round(box.x * scaleX),
+            Math.round(box.y * scaleY),
+            Math.round(box.width * scaleX),
+            Math.round(box.height * scaleY),
+          );
+        }
       }
-    }
+      return result;
+    };
+
+    // Most clean A4 scans need about 56% fewer pixels than the old 2400px
+    // pass. The contrast retry is reserved for sparse or short results.
+    const canvas = await renderCanvas(1600);
     let enhanced: HTMLCanvasElement | null = null;
     try {
       const res = await worker.recognize(canvas, {}, { text: true, blocks: true });
       const initialText = res.data?.text?.trim() ?? '';
-      const initialBlocks = res.data?.blocks ?? [];
-      const initialLines = this.extractLinesFromBlocks(initialBlocks);
+      const initialLines = this.extractLinesFromBlocks(res.data?.blocks ?? []);
+      const initialConfidence = res.data?.confidence ?? 0;
 
-      if (initialText.replace(/\s/g, '').length >= 24) {
+      // Avoid a second recognition pass for normal pages; retain recovery for
+      // short, low-confidence results where the contrast pass can help.
+      if (
+        initialText.replace(/\s/g, '').length >= 24 ||
+        (initialText.length > 0 && initialConfidence >= 80)
+      ) {
         return {
           text: initialText,
           lines: initialLines,
@@ -922,22 +1024,23 @@ export class PdfRedactionComponent implements OnChanges {
         };
       }
 
-      // Retry sparse results on a contrast-normalized black and white copy.
+      // Keep the contrast recovery path for low-confidence or sparse pages.
       enhanced = this.createHighContrastCopy(canvas);
       const enhancedRes = await worker.recognize(enhanced, {}, { text: true, blocks: true });
       const enhancedText = enhancedRes.data?.text?.trim() ?? '';
-      const enhancedBlocks = enhancedRes.data?.blocks ?? [];
-      const enhancedLines = this.extractLinesFromBlocks(enhancedBlocks);
-
-      if (enhancedText.length > initialText.length) {
+      const enhancedConfidence = enhancedRes.data?.confidence ?? 0;
+      if (
+        (enhancedConfidence > initialConfidence &&
+          enhancedText.length >= initialText.length * 0.8) ||
+        (enhancedConfidence === initialConfidence && enhancedText.length > initialText.length)
+      ) {
         return {
           text: enhancedText,
-          lines: enhancedLines,
+          lines: this.extractLinesFromBlocks(enhancedRes.data?.blocks ?? []),
           canvasWidth: canvas.width,
           canvasHeight: canvas.height,
         };
       }
-
       return {
         text: initialText,
         lines: initialLines,

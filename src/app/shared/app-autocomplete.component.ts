@@ -47,7 +47,7 @@ import { Component, ElementRef, HostListener, computed, input, output, signal } 
 })
 export class AppAutocompleteComponent {
   constructor(private readonly element: ElementRef<HTMLElement>) {}
-  readonly options = input<string[]>([]);
+  readonly options = input<readonly string[]>([]);
   readonly value = input('');
   readonly placeholder = input('Inizia a digitare');
   readonly maxLength = input(200);

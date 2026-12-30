@@ -33,6 +33,7 @@ import {
   sectionById,
 } from '../models/diary.models';
 import { medicineCabinetExpiry } from '../models/medicine-cabinet-expiry';
+import { COMMON_PEDIATRIC_MEDICATIONS } from '../models/common-pediatric-medications';
 
 interface MedicationScheduleDraft {
   start_date: string;
@@ -78,12 +79,14 @@ function normalizeSearch(value: string): string {
 function fuzzyTermMatch(term: string, value: string): boolean {
   if (value.includes(term)) return true;
   const words = value.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  return words.some((word) => fuzzyWordMatch(term, word));
+}
+
+function fuzzyWordMatch(term: string, word: string): boolean {
+  if (word.startsWith(term)) return true;
   const maxDistance = term.length < 4 ? 0 : term.length < 7 ? 1 : 2;
-  return words.some((word) => {
-    if (word.startsWith(term)) return true;
-    if (!maxDistance || Math.abs(word.length - term.length) > maxDistance) return false;
-    return searchEditDistance(term, word) <= maxDistance;
-  });
+  if (!maxDistance || Math.abs(word.length - term.length) > maxDistance) return false;
+  return searchEditDistance(term, word) <= maxDistance;
 }
 
 function searchEditDistance(left: string, right: string): number {
@@ -616,7 +619,7 @@ function applyMedicationScheduleScope(
                           <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6.5a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M3 9h18"/></svg>
                         </span>
                         <span class="min-w-0 flex-1">
-                          <span class="block truncate font-semibold">{{ folder['name'] }}</span>
+                          <span class="block whitespace-normal font-semibold [overflow-wrap:anywhere]">{{ folder['name'] }}</span>
                           <span class="mt-1 block text-sm text-slate-500 dark:text-slate-400">{{ documentFolderCount(folder.id) }} {{ documentFolderCount(folder.id) === 1 ? 'documento' : 'documenti' }}@if (documentFolderChildCount(folder.id)) { · {{ documentFolderChildCount(folder.id) }} sottocartelle }</span>
                         </span>
                         <svg class="h-4 w-4 shrink-0 text-slate-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
@@ -938,7 +941,12 @@ function applyMedicationScheduleScope(
                     } @else if (section.id === 'medications' || section.id === 'medicine_cabinet') {
                       <div class="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-teal-50 text-teal-700 dark:bg-teal-950/40 dark:text-teal-200" aria-hidden="true">
                         @if (medicineImageUrls()[row.id]) {
-                          <img class="h-full w-full object-contain" [src]="medicineImageUrls()[row.id]" alt="" />
+                          <img
+                            class="h-full w-full object-contain"
+                            [class.grayscale]="section.id === 'medicine_cabinet' && isMedicineCabinetExpired(row)"
+                            [src]="medicineImageUrls()[row.id]"
+                            alt=""
+                          />
                         } @else {
                           <svg class="h-6 w-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m10.5 3.5 10 10a4.24 4.24 0 0 1-6 6l-10-10a4.24 4.24 0 0 1 6-6Z"/><path d="m8 14 6-6"/></svg>
                         }
@@ -1068,10 +1076,32 @@ function applyMedicationScheduleScope(
                   @let expiry = medicineCabinetExpiry(row);
                   <div class="mt-3 flex flex-wrap items-center gap-2 text-xs">
                     <span class="rounded-full px-2.5 py-1 font-semibold" [ngClass]="inventoryExpiryTone(row)">{{ inventoryExpiryLabel(row) }}</span>
+                    <span class="rounded-full bg-slate-100 px-2.5 py-1 font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                      {{ medicineCabinetStatus(row) }}
+                    </span>
                     @if (expiry.effectiveDate) {
                       <span class="text-slate-600 dark:text-slate-300">
                         {{ expiry.effectiveSource === 'after-opening' ? 'Da consumare entro' : 'Scadenza effettiva' }} · {{ expiry.effectiveDate | date: (expiry.monthOnly ? 'MM/yyyy' : 'd MMM y') }}
                       </span>
+                    }
+                    @if (medicineCabinetStatus(row) !== 'Buttato') {
+                      <button
+                        type="button"
+                        class="ml-auto rounded-lg px-2.5 py-1 font-semibold text-rose-700 underline decoration-rose-300 underline-offset-2 hover:bg-rose-50 disabled:opacity-50 dark:text-rose-300 dark:hover:bg-rose-950/30"
+                        [disabled]="savingMedicineStatus() === row.id"
+                        (click)="$event.stopPropagation(); setMedicineCabinetStatus(row, 'Buttato')"
+                      >
+                        {{ savingMedicineStatus() === row.id ? 'Aggiornamento…' : 'Segna come buttato' }}
+                      </button>
+                    } @else {
+                      <button
+                        type="button"
+                        class="ml-auto rounded-lg px-2.5 py-1 font-semibold text-teal-700 underline decoration-teal-300 underline-offset-2 hover:bg-teal-50 disabled:opacity-50 dark:text-teal-300 dark:hover:bg-teal-950/30"
+                        [disabled]="savingMedicineStatus() === row.id"
+                        (click)="$event.stopPropagation(); setMedicineCabinetStatus(row, 'Disponibile')"
+                      >
+                        {{ savingMedicineStatus() === row.id ? 'Aggiornamento…' : 'Ripristina come disponibile' }}
+                      </button>
                     }
                   </div>
                 }
@@ -1352,7 +1382,17 @@ function applyMedicationScheduleScope(
                     </span>
                     @switch (field.kind) {
                       @case ('text') {
-                        @if (section.id === 'contacts' && field.key === 'role') {
+                        @if (section.id === 'health_events' && field.key === 'medication') {
+                          <app-autocomplete
+                            [options]="commonPediatricMedications"
+                            [value]="form[field.key] || ''"
+                            [placeholder]="field.placeholder ?? 'Nome del farmaco (facoltativo)'"
+                            [maxLength]="120"
+                            [maxOptions]="commonPediatricMedications.length"
+                            (valueChange)="setField(field, $event)"
+                          />
+                          <small class="text-xs text-slate-500">Suggerimenti per nome; puoi inserire un altro farmaco. L’elenco non indica una terapia o una dose.</small>
+                        } @else if (section.id === 'contacts' && field.key === 'role') {
                           <app-autocomplete
                             [options]="contactRoleSuggestions"
                             [value]="form[field.key] || ''"
@@ -1812,7 +1852,12 @@ function applyMedicationScheduleScope(
               }
               @if ((section.id === 'medications' || section.id === 'medicine_cabinet') && medicineImageUrls()[row.id]) {
                 <div class="flex justify-center rounded-2xl bg-slate-50 p-4 dark:bg-slate-800/50">
-                  <img class="max-h-64 max-w-full rounded-xl object-contain" [src]="medicineImageUrls()[row.id]" [alt]="'Immagine di ' + value(row, 'name')" />
+                  <img
+                    class="max-h-64 max-w-full rounded-xl object-contain"
+                    [class.grayscale]="section.id === 'medicine_cabinet' && isMedicineCabinetExpired(row)"
+                    [src]="medicineImageUrls()[row.id]"
+                    [alt]="'Immagine di ' + value(row, 'name')"
+                  />
                 </div>
               }
               <dl class="grid grid-cols-2 gap-x-4 gap-y-5 sm:grid-cols-2">
@@ -2039,6 +2084,7 @@ function applyMedicationScheduleScope(
   `,
 })
 export class FeaturePageComponent implements OnInit, OnDestroy {
+  readonly commonPediatricMedications = COMMON_PEDIATRIC_MEDICATIONS;
   private readonly host = inject(ElementRef<HTMLElement>);
   readonly contactRoleSuggestions = [
     'Medico',
@@ -2078,6 +2124,7 @@ export class FeaturePageComponent implements OnInit, OnDestroy {
   readonly contactAvatarUrls = signal<Record<string, string>>({});
   readonly selectedContactAvatarPreview = signal<string | null>(null);
   readonly medicineImageUrls = signal<Record<string, string>>({});
+  readonly savingMedicineStatus = signal('');
   readonly selectedMedicineImagePreview = signal<string | null>(null);
   readonly documentSearchResults = signal<DiaryRow[]>([]);
   readonly selectedDocuments = signal<DiaryRow[]>([]);
@@ -2128,6 +2175,8 @@ export class FeaturePageComponent implements OnInit, OnDestroy {
   readonly bulkMoveFolderPath = signal('');
   readonly isDocumentDuplicate = signal(false);
   private readonly documentSearchPreviewCache = new Map<string, { query: string; source: string; preview: string }>();
+  private searchIndexCache = new WeakMap<DiaryRow, { values: string[]; words: string[] }>();
+  private filteredRowsCache: { rows: DiaryRow[]; key: string; result: DiaryRow[] } | null = null;
   get supportsFuzzySearch(): boolean {
     return ['medications', 'medicine_cabinet', 'orthoses', 'health_events', 'therapies', 'documents', 'expenses', 'contacts'].includes(this.sectionId);
   }
@@ -2615,9 +2664,23 @@ export class FeaturePageComponent implements OnInit, OnDestroy {
       );
   }
   get filteredRows(): DiaryRow[] {
+    const sourceRows = this.data.rows();
+    const key = [
+      this.sectionId,
+      this.searchQuery().trim(),
+      this.documentCategoryFilter(),
+      this.documentDateFrom(),
+      this.documentDateTo(),
+      this.reportFrom(),
+      this.reportTo(),
+      this.reportCategory(),
+    ].join('|');
+    if (this.filteredRowsCache?.rows === sourceRows && this.filteredRowsCache.key === key) {
+      return this.filteredRowsCache.result;
+    }
     const today = new Date();
     const todayDate = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-    const rows = this.data.rows().filter((row) => {
+    const rows = sourceRows.filter((row) => {
       const date = String(row['date'] ?? row['start_date'] ?? '').slice(0, 10);
       const category = String(row['record_type'] ?? '');
       if (
@@ -2668,21 +2731,37 @@ export class FeaturePageComponent implements OnInit, OnDestroy {
     const terms = query.split(/\s+/).filter(Boolean);
     const filteredRows = query
       ? rows.filter((row) => {
-        const values = Object.entries(row)
-          .filter(([key, value]) =>
-            !['id', 'user_id', 'child_id', 'created_at', 'updated_at', 'storage_path', 'receipt_path'].includes(key) &&
-            (typeof value === 'string' || typeof value === 'number'),
-          )
-          .map(([, value]) => normalizeSearch(String(value)));
-        if (this.sectionId === 'documents') {
-          values.push(normalizeSearch(row['folder_id']
-            ? this.documentFolderPathForId(String(row['folder_id']))
-            : 'Senza cartella'));
-        }
-        return terms.every((term) => values.some((value) => fuzzyTermMatch(term, value)));
+        const index = this.searchIndexForRow(row);
+        return terms.every((term) =>
+          index.values.some((value) => value.includes(term)) ||
+          index.words.some((word) => fuzzyWordMatch(term, word)),
+        );
       })
       : rows;
-    return this.sectionId === 'medications' ? this.sortMedicationRows(filteredRows) : filteredRows;
+    const result = this.sectionId === 'medications' ? this.sortMedicationRows(filteredRows) : filteredRows;
+    this.filteredRowsCache = { rows: sourceRows, key, result };
+    return result;
+  }
+  private searchIndexForRow(row: DiaryRow): { values: string[]; words: string[] } {
+    const cached = this.searchIndexCache.get(row);
+    if (cached) return cached;
+    const values = Object.entries(row)
+      .filter(([key, value]) =>
+        !['id', 'user_id', 'child_id', 'created_at', 'updated_at', 'storage_path', 'receipt_path'].includes(key) &&
+        (typeof value === 'string' || typeof value === 'number'),
+      )
+      .map(([, value]) => normalizeSearch(String(value)));
+    if (this.sectionId === 'documents') {
+      values.push(normalizeSearch(row['folder_id']
+        ? this.documentFolderPathForId(String(row['folder_id']))
+        : 'Senza cartella'));
+    }
+    const index = {
+      values,
+      words: [...new Set(values.flatMap((value) => value.split(/[^\p{L}\p{N}]+/u).filter(Boolean)))],
+    };
+    this.searchIndexCache.set(row, index);
+    return index;
   }
   private sortMedicationRows(rows: DiaryRow[]): DiaryRow[] {
     const today = medicationDateKey(new Date());
@@ -2807,6 +2886,8 @@ export class FeaturePageComponent implements OnInit, OnDestroy {
     if (this.sectionId === 'documents') {
       const childId = this.selectedChildId();
       this.documentFolders.set(childId ? await this.data.loadDocumentFolders(childId) : []);
+      this.searchIndexCache = new WeakMap();
+      this.filteredRowsCache = null;
     }
     if (this.sectionId !== 'children' && this.selectedChildId()) {
       const client = this.supabase.client;
@@ -3353,6 +3434,21 @@ export class FeaturePageComponent implements OnInit, OnDestroy {
     if (label === 'Scadenza oltre 30 giorni') return 'bg-teal-100 text-teal-800 dark:bg-teal-900/40 dark:text-teal-200';
     return 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300';
   }
+  isMedicineCabinetExpired(row: DiaryRow): boolean {
+    return this.inventoryExpiryLabel(row) === 'Scaduto';
+  }
+  medicineCabinetStatus(row: DiaryRow): string {
+    return String(row['inventory_status'] || 'Disponibile');
+  }
+  async setMedicineCabinetStatus(row: DiaryRow, status: 'Disponibile' | 'Buttato'): Promise<void> {
+    if (this.sectionId !== 'medicine_cabinet' || this.savingMedicineStatus()) return;
+    this.savingMedicineStatus.set(row.id);
+    const updated = await this.data.update('medicine_cabinet', row.id, { inventory_status: status });
+    this.savingMedicineStatus.set('');
+    if (updated && status === 'Buttato') {
+      this.toast.showSuccess('Farmaco segnato come buttato', 'La registrazione resta nello storico.');
+    }
+  }
   medicineCabinetExpiry(row: DiaryRow) {
     return medicineCabinetExpiry(row);
   }
@@ -3669,7 +3765,9 @@ export class FeaturePageComponent implements OnInit, OnDestroy {
     if (this.documentSearchTimer) clearTimeout(this.documentSearchTimer);
     this.documentSearchRequest++;
     this.documentSearchLoading.set(false);
-    this.form = this.sectionId === 'medicine_cabinet' ? { expiry_precision: 'Data completa' } : {};
+    this.form = this.sectionId === 'medicine_cabinet'
+      ? { expiry_precision: 'Data completa', inventory_status: 'Disponibile' }
+      : {};
     if (this.sectionId === 'documents' && this.documentViewMode() === 'folders' && !this.viewingUnassignedDocuments()) {
       this.form['folder_id'] = this.activeDocumentFolderId() ?? '';
     }
@@ -3866,6 +3964,9 @@ export class FeaturePageComponent implements OnInit, OnDestroy {
       if (field.key === 'expiry_precision' && this.sectionId === 'medicine_cabinet') {
         this.form[field.key] = value === 'month' ? 'Mese e anno' : 'Data completa';
       } else if (value != null && typeof value !== 'object') this.form[field.key] = String(value);
+    }
+    if (this.sectionId === 'medicine_cabinet' && !this.form['inventory_status']) {
+      this.form['inventory_status'] = 'Disponibile';
     }
     if (this.sectionId === 'documents') {
       this.form['folder_id'] = String(row['folder_id'] ?? '');
@@ -4180,6 +4281,7 @@ export class FeaturePageComponent implements OnInit, OnDestroy {
         : null;
     }
     if (this.sectionId === 'medicine_cabinet') {
+      value['inventory_status'] = String(value['inventory_status'] || 'Disponibile');
       const monthOnly = value['expiry_precision'] === 'Mese e anno';
       value['expiry_precision'] = monthOnly ? 'month' : 'day';
       const expiry = String(value['expiry_date'] ?? '').slice(0, 10);

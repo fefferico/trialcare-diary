@@ -148,6 +148,12 @@ export const SECTIONS: SectionDefinition[] = [
       { key: 'purchase_date', label: 'Data di acquisto', kind: 'date' },
       { key: 'opened_date', label: 'Data di apertura', kind: 'date' },
       {
+        key: 'inventory_status',
+        label: 'Stato della confezione',
+        kind: 'select',
+        options: ['Disponibile', 'Buttato', 'Terminato'],
+      },
+      {
         key: 'opened_expiry_days',
         label: 'Durata dopo apertura (giorni)',
         kind: 'number',
@@ -203,6 +209,7 @@ export const SECTIONS: SectionDefinition[] = [
       { key: 'date', label: 'Data', kind: 'date', required: true },
       { key: 'time', label: 'Ora', kind: 'time' },
       { key: 'location', label: 'Luogo', kind: 'text', placeholder: 'Dove è avvenuto' },
+      { key: 'medication', label: 'Farmaco associato', kind: 'text', placeholder: 'Nome del farmaco (facoltativo)' },
       {
         key: 'severity',
         label: 'Intensità',

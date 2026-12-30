@@ -1,6 +1,6 @@
 # API Catalog
 
-> Generato da `npm run update-context` il 30/10/2026, 23:06:34.
+> Generato da `npm run update-context` il 30/12/2026, 12:52:35.
 
 ## Servizi
 
